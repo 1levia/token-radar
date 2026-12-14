@@ -1,9 +1,11 @@
-// Token Radar v2 entry (Node 22, standard library only).
+// Token Radar v3 (radar-3.0) entry (Node 22+, standard library only).
 //
-// Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), computes empirical
-// category valuation multiples from live-token comparables, scores 200 pre-token protocols with
-// lib/model.ts, writes /output/board.json and /output/data.js, copies dashboard/ and screenshots/
-// deterministically, and emits /output/dossier.json via vendor/makefun-board.ts.
+// Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), computes shrunk
+// empirical category valuation multiples with p25/p75 uncertainty bands and p90 caps from live-token
+// comparables, runs leave-one-out backtest validation, scores all watchlist plus eligible early
+// pre-token protocols via lib/model.ts, writes /output/board.json and /output/data.js, copies
+// dashboard/ and screenshots/ deterministically, and emits /output/dossier.json via
+// vendor/makefun-board.ts.
 //
 // Run locally:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../token-radar-01-kit/input/snapshot.json
@@ -16,8 +18,9 @@ import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
-/** The scorer's own caps: text cap shapes dossier bytes; screenshot/dashboard caps refuse excess. */
+/** Competition gate caps: text_max_bytes shapes dossier bytes; screenshot/dashboard/dossier caps refuse excess. */
 const TEXT_MAX_BYTES = 65_536;
+const DOSSIER_GATE_MAX_BYTES = 1_572_864;
 const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 
@@ -79,16 +82,20 @@ for (const name of shots) {
 }
 
 // Dossier is written last so it captures the final dashboard/ and screenshots/ deterministically.
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, {
-    text_max_bytes: TEXT_MAX_BYTES,
-    screenshots: SCREENSHOT_CAPS,
-    dashboard: { max_files: 400, max_bytes: 4_194_304 },
-  }),
-);
+const dossierBytes = buildDossier(out, {
+  text_max_bytes: TEXT_MAX_BYTES,
+  screenshots: SCREENSHOT_CAPS,
+  dashboard: { max_files: 400, max_bytes: 4_194_304 },
+});
+if (dossierBytes.length > DOSSIER_GATE_MAX_BYTES) {
+  process.stderr.write(`token radar: dossier.json is ${dossierBytes.length} bytes, over the ${DOSSIER_GATE_MAX_BYTES} byte gate cap\n`);
+  process.exit(1);
+}
+writeFileSync(join(out, 'dossier.json'), dossierBytes);
 
+const bt = radar.backtest;
 process.stdout.write(
-  `token radar (${radar.model_version}): ${snapshot.protocols.length} scanned, ${snapshot.watchlist.length} watchlist, ${board.length} ranked (${radar.early_size} early, ${radar.live_size} $50M+ live comps, global med ${radar.global_median_multiple}x)\n` +
-    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+  `token radar (${radar.model_version}): ${snapshot.protocols.length} scanned, ${snapshot.watchlist.length} watchlist, ${board.length} ranked (${radar.early_size} early, ${radar.early_excluded_count} early excluded, ${radar.live_size} live comps, global med ${radar.global_median_multiple}x, p90 cap ${radar.global_p90_multiple}x)\n` +
+    `token radar backtest (LOO n=${bt.n}): median APE ${bt.median_ape_pct}%, within 2x ${bt.within_2x_pct}%, within 3x ${bt.within_3x_pct}%, p25-p75 coverage ${bt.range_coverage_pct}%\n` +
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')} (${dossierBytes.length} bytes)\n`,
 );
